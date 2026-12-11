@@ -22,8 +22,6 @@ if (NOT (${CMAKE_BUILD_TYPE} MATCHES "Debug"))
 
     execute_process(COMMAND bash "translate_ts2desktop.sh"
                     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
-else ()
-    set(CMAKE_CXX_COMPILER "clang++")
 endif ()
 
 configure_file(environments.h.in environments.h @ONLY)
@@ -47,6 +45,19 @@ target_link_libraries(gxde-deb-installer
     Qt6::Widgets
     Qt6::Concurrent
 )
+
+include(CTest)
+if (BUILD_TESTING)
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    add_executable(package-conflict-tests
+        tests/packageconflicttest.cpp
+        packageconflictresolver.cpp
+        packagesmanager.cpp
+        deblistmodel.cpp)
+    target_link_libraries(package-conflict-tests PRIVATE
+        PkgConfig::QApt Qt6::Widgets Qt6::Concurrent Qt6::Test)
+    add_test(NAME package-conflicts COMMAND package-conflict-tests)
+endif ()
 
 # Install settings
 if (CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
