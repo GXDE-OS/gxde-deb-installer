@@ -1,3 +1,10 @@
+gxde-deb-installer (2.0.6) UNRELEASED; urgency=medium
+
+  * 修复本地 deb 包与已安装包存在 Conflicts / Breaks + Replaces 时无法安全解析并执行替换卸载的问题
+  * 新增冲突替换解析逻辑与隔离回归测试，保护 Essential / Protected / Hold 包
+
+ -- shenmo <shenmo@spark-app.store>  Fri, 11 Dec 2026 21:26:24 +0800
+
 gxde-deb-installer (2.0.5) UNRELEASED; urgency=medium
 
   * 新增支持设置背景图片标签
