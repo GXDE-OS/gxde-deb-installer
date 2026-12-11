@@ -24,7 +24,7 @@
 
 #include <QtConcurrent>
 #include <QSet>
-#include <QPair>
+#include <QScopeGuard>
 #include <qapplication.h>
 #include <qapt/globals.h>
 #include <qapt/package.h>
@@ -141,142 +141,23 @@ bool PackagesManager::isArchError(const int idx)
     return !b->architectures().contains(deb->architecture());
 }
 
+PackageConflictResolver &PackagesManager::conflictResolver()
+{
+    if (!m_conflictResolver)
+        m_conflictResolver = std::make_unique<PackageConflictResolver>(*backend());
+    return *m_conflictResolver;
+}
+
 const ConflictResult PackagesManager::packageConflictStat(const int index)
 {
-    auto p = m_preparedPackages[index];
-
-    return isConflictSatisfy(p->architecture(), p->conflicts());
+    QStringList removals;
+    return conflictResolver().check(*m_preparedPackages[index], removals);
 }
 
 const ConflictResult PackagesManager::isConflictSatisfy(const QString &arch, Package *package)
 {
-    const QString &name = package->name();
-    qDebug() << "check conflict for package" << name << arch;
-
-    const auto ret_installed = isInstalledConflict(name, package->version(), package->architecture());
-    if (!ret_installed.is_ok())
-        return ret_installed;
-//    if (!ret_installed.is_ok())
-//    {
-//        bool found_provider = false;
-//        // check providers
-//        Backend *b = m_backendFuture.result();
-//        for (auto *ap : b->availablePackages())
-//        {
-//            if (ap->providesList().contains(name))
-//            {
-//                found_provider = true;
-//                break;
-//            }
-//        }
-
-//        // not found providers, return error
-//        if (!found_provider)
-//            return ret_installed;
-//    }
-
-    qDebug() << "check conflict for local installed package is ok.";
-
-    const auto ret_package = isConflictSatisfy(arch, package->conflicts());
-
-    qDebug() << "check finished, conflict is satisfy:" << package->name() << bool(ret_package.is_ok());
-
-    return ret_package;
-}
-
-const ConflictResult PackagesManager::isInstalledConflict(const QString &packageName, const QString &packageVersion, const QString &packageArch)
-{
-    static QList<QPair<QString, DependencyInfo>> sysConflicts;
-
-    if (sysConflicts.isEmpty())
-    {
-        auto b = m_backendFuture.result();
-        for (Package *p : b->availablePackages())
-        {
-            if (!p->isInstalled())
-                continue;
-            const auto &conflicts = p->conflicts();
-            if (conflicts.isEmpty())
-                continue;
-
-            for (const auto &conflict_list : conflicts)
-                for (const auto &conflict : conflict_list)
-                    sysConflicts << QPair<QString, DependencyInfo>(p->name(), conflict);
-        }
-    }
-
-    for (const auto &info : sysConflicts)
-    {
-        const auto &conflict = info.second;
-        const auto &pkgName = conflict.packageName();
-        const auto &pkgVersion = conflict.packageVersion();
-        const auto &pkgArch = conflict.multiArchAnnotation();
-
-        if (pkgName != packageName)
-            continue;
-
-        qDebug() << pkgName << pkgVersion << pkgArch;
-
-        // pass if arch not match
-        if (!pkgArch.isEmpty() && pkgArch != packageArch && pkgArch != "any" && pkgArch != "native")
-            continue;
-
-        if (pkgVersion.isEmpty())
-            return ConflictResult::err(info.first);
-
-        const int relation = Package::compareVersion(packageVersion, conflict.packageVersion());
-        // match, so is bad
-        if (dependencyVersionMatch(relation, conflict.relationType()))
-            return ConflictResult::err(info.first);
-    }
-
-    return ConflictResult::ok(QString());
-}
-
-const ConflictResult PackagesManager::isConflictSatisfy(const QString &arch, const QList<DependencyItem> &conflicts)
-{
-    for (const auto &conflict_list : conflicts)
-    {
-        for (const auto &conflict : conflict_list)
-        {
-            const QString name = conflict.packageName();
-            Package *p = std::get<0>(packageWithArch(name, arch, conflict.multiArchAnnotation()));
-
-            if (!p || !p->isInstalled())
-                continue;
-
-            // arch error, conflicts
-            if (!isArchMatches(arch, p->architecture(), p->multiArchType()))
-            {
-                qDebug() << "conflicts package installed: " << arch << p->name() << p->architecture() << p->multiArchTypeString();
-                return ConflictResult::err(name);
-            }
-
-            const QString conflict_version = conflict.packageVersion();
-            const QString installed_version = p->installedVersion();
-            const auto type = conflict.relationType();
-            const auto result = Package::compareVersion(installed_version, conflict_version);
-
-            // not match, ok
-            if (!dependencyVersionMatch(result, type))
-                continue;
-
-            // test package
-            const QString mirror_version = p->availableVersion();
-            if (mirror_version == installed_version)
-                continue;
-
-            // mirror version is also break
-            const auto mirror_result = Package::compareVersion(mirror_version, conflict_version);
-            if (dependencyVersionMatch(mirror_result, type))
-            {
-                qDebug() << "conflicts package installed: " << arch << p->name() << p->architecture() << p->multiArchTypeString() << mirror_version << conflict_version;
-                return ConflictResult::err(name);
-            }
-        }
-    }
-
-    return ConflictResult::ok(QString());
+    Q_UNUSED(arch);
+    return conflictResolver().check(*package);
 }
 
 int PackagesManager::packageInstallStatus(const int index)
@@ -322,32 +203,33 @@ PackageDependsStatus PackagesManager::packageDependsStatus(const int index)
         return PackageDependsStatus::_break(QString());
 
     auto deb = m_preparedPackages[index];
-    const QString architecture = deb->architecture();
-
+    QStringList removals;
+    auto &resolver = conflictResolver();
+    const auto conflicts = resolver.check(*deb, removals);
     PackageDependsStatus ret = PackageDependsStatus::ok();
 
-    // Check if some installed packages are present in current package's conflicts part.
-    const ConflictResult debConflitsResult = isConflictSatisfy(architecture, deb->conflicts());
-
-    if (!debConflitsResult.is_ok())
-    {
-        qDebug() << "depends break because conflict" << deb->packageName();
-        ret.package = debConflitsResult.unwrap();
-        ret.status = DebListModel::DependsBreak;
+    if (!conflicts.is_ok()) {
+        ret = PackageDependsStatus::_break(conflicts.unwrap());
     } else {
-        // Check if some installed packages list current package as a conflict item.
-        const ConflictResult localConflictsResult = isInstalledConflict(deb->packageName(), deb->version(), architecture);
-        if (!localConflictsResult.is_ok())
-        {
-            qDebug() << "depends break because conflict with local package" << deb->packageName();
-            ret.package = localConflictsResult.unwrap();
-            ret.status = DebListModel::DependsBreak;
+        auto b = backend();
+        const auto before = removals.isEmpty() ? CacheState() : b->currentCacheState();
+        const auto restore = qScopeGuard([&] {
+            if (!removals.isEmpty())
+                b->restoreCacheState(before);
+        });
+        const auto removalStatus = resolver.markRemovals(removals);
+        if (!removalStatus.is_ok()) {
+            ret = PackageDependsStatus::_break(removalStatus.unwrap());
         } else {
-            qDebug() << "depends:";
-            qDebug() << "Check for package" << deb->packageName();
-            QSet<QString> choose_set;
-            choose_set << deb->packageName();
-            ret = checkDependsPackageStatus(choose_set, deb->architecture(), deb->depends());
+            QSet<QString> choose_set {deb->packageName()};
+            ret = checkDependsPackageStatus(choose_set, deb->architecture(), deb->preDepends());
+            if (!ret.isBreak())
+                ret.maxEq(checkDependsPackageStatus(choose_set, deb->architecture(), deb->depends()));
+            if (!ret.isBreak()) {
+                m_packageRemovals[index] = removals;
+                if (!removals.isEmpty())
+                    ret.maxEq(PackageDependsStatus::available());
+            }
         }
     }
 
@@ -383,15 +265,50 @@ const QStringList PackagesManager::packageAvailableDepends(const int index)
     Q_ASSERT(m_packageDependsStatus.contains(index));
     Q_ASSERT(m_packageDependsStatus[index].isAvailable());
 
+    auto b = backend();
+    const auto &removals = m_packageRemovals[index];
+    const auto before = removals.isEmpty() ? CacheState() : b->currentCacheState();
+    const auto restore = qScopeGuard([&] {
+        if (!removals.isEmpty())
+            b->restoreCacheState(before);
+    });
+    if (!conflictResolver().markRemovals(removals).is_ok())
+        return {};
+
     auto deb = m_preparedPackages[index];
     QSet<QString> choose_set;
     const QString debArch = deb->architecture();
-    const auto &depends = deb->depends();
-    packageCandidateChoose(choose_set, debArch, depends);
-
-    // TODO: check upgrade from conflicts
+    packageCandidateChoose(choose_set, debArch, deb->preDepends());
+    packageCandidateChoose(choose_set, debArch, deb->depends());
 
     return choose_set.values();
+}
+
+const ConflictResult PackagesManager::preparePackageChanges(const int index)
+{
+    auto b = backend();
+    const auto before = b->currentCacheState();
+    bool keep = false;
+    const auto restore = qScopeGuard([&] {
+        if (!keep)
+            b->restoreCacheState(before);
+    });
+
+    const auto &removals = m_packageRemovals[index];
+    auto &resolver = conflictResolver();
+    const auto removalStatus = resolver.markRemovals(removals);
+    if (!removalStatus.is_ok())
+        return removalStatus;
+
+    for (const auto &name : packageAvailableDepends(index))
+        b->markPackageForInstall(name);
+
+    // Never commit an APT resolution that removes packages outside the
+    // replacement plan, even when installing repository dependencies.
+    const auto result = resolver.checkRemovals(removals);
+    if (result.is_ok())
+        keep = true;
+    return result;
 }
 
 void PackagesManager::packageCandidateChoose(QSet<QString> &choosed_set, const QString &debArch, const QList<DependencyItem> &dependsList)
@@ -407,7 +324,7 @@ void PackagesManager::packageCandidateChoose(QSet<QString> &choosed_set, const Q
     for (const auto &info : candidateList)
     {
         Package *dep = std::get<0>(packageWithArch(info.packageName(), debArch, info.multiArchAnnotation()));
-        if (!dep)
+        if (!dep || (dep->state() & Package::ToRemove))
             continue;
 
         const auto choosed_name = dep->name() + resolvMultiArchAnnotation(QString(), dep->architecture());
@@ -449,7 +366,7 @@ void PackagesManager::packageCandidateChoose(QSet<QString> &choosed_set, const Q
     for (const auto &info : candidateList)
     {
         Package *dep = std::get<0>(packageWithArch(info.packageName(), debArch, info.multiArchAnnotation()));
-        if (!dep)
+        if (!dep || (dep->state() & Package::ToRemove))
             continue;
 
         const auto choosed_name = dep->name() + resolvMultiArchAnnotation(QString(), dep->architecture());
@@ -464,7 +381,7 @@ void PackagesManager::packageCandidateChoose(QSet<QString> &choosed_set, const Q
         if (!dep->installedVersion().isEmpty())
             return;
 
-        if (!isConflictSatisfy(debArch, dep->conflicts()).is_ok())
+        if (!isConflictSatisfy(debArch, dep).is_ok())
         {
             qDebug() << "conflict error in choose candidate" << dep->name();
             continue;
@@ -537,6 +454,8 @@ void PackagesManager::reset()
     m_preparedPackages.clear();
     m_packageInstallStatus.clear();
     m_packageDependsStatus.clear();
+    m_packageRemovals.clear();
+    m_conflictResolver.reset();
     m_appendedPackagesMd5.clear();
     m_backendFuture.result()->reloadCache();
 }
@@ -547,9 +466,11 @@ void PackagesManager::resetPackageDependsStatus(const int index)
         return;
 
     // reload backend cache
+    m_conflictResolver.reset();
     m_backendFuture.result()->reloadCache();
 
     m_packageDependsStatus.remove(index);
+    m_packageRemovals.remove(index);
 }
 
 void PackagesManager::removePackage(const int index)
@@ -562,6 +483,7 @@ void PackagesManager::removePackage(const int index)
     m_preparedPackagesTurnStatus.removeAt(index);
     m_packageInstallStatus.clear();
     m_packageDependsStatus.clear();
+    m_packageRemovals.clear();
 }
 
 void PackagesManager::appendPackage(std::shared_ptr<QApt::DebFile> debPackage,
@@ -630,7 +552,7 @@ const PackageDependsStatus PackagesManager::checkDependsPackageStatus(QSet<QStri
     Package *p = std::get<0>(res_);
     bool omitVersionRequire = std::get<1>(res_);
 
-    if (!p)
+    if (!p || (p->state() & Package::ToRemove))
     {
         qDebug() << "depends break because package" << package_name << "not available";
         return PackageDependsStatus::_break(package_name);

@@ -380,8 +380,12 @@ void DebListModel::onDependsInstallTransactionFinished()
     // check current operate exit status to install or install next
     if (ret)
         bumpInstallIndex();
-    else
+    else {
+        // The first package also needs a fresh cache after its preliminary
+        // dependency/replacement transaction, before installFile is called.
+        m_packagesManager->resetPackageDependsStatus(m_operatingIndex);
         installNextDeb();
+    }
 }
 
 void DebListModel::installNextDeb()
@@ -423,11 +427,14 @@ void DebListModel::installNextDeb()
     } else if (dependsStat.isAvailable()) {
         Q_ASSERT_X(m_packageOperateStatus[m_operatingIndex] == Prepare, Q_FUNC_INFO, "package operate status error when start install availble dependencies");
 
-        const QStringList availableDepends = m_packagesManager->packageAvailableDepends(m_operatingIndex);
-        for (auto const &p : availableDepends)
-            backend->markPackageForInstall(p);
-
-        qDebug() << Q_FUNC_INFO << "install" << deb->packageName() << "dependencies: " << availableDepends;
+        const auto changes = m_packagesManager->preparePackageChanges(m_operatingIndex);
+        if (!changes.is_ok()) {
+            m_packageFailReason[m_operatingIndex] = QApt::MarkingError;
+            refreshOperatingPackageStatus(Failed);
+            emit appendOutputInfo(tr("Broken Dependencies: %1").arg(changes.unwrap()));
+            bumpInstallIndex();
+            return;
+        }
 
         trans = backend->commitChanges();
         connect(trans, &Transaction::finished, this, &DebListModel::onDependsInstallTransactionFinished);

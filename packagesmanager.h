@@ -23,6 +23,7 @@
 #define PACKAGESMANAGER_H
 
 #include "result.h"
+#include "packageconflictresolver.h"
 #include "turnpackagearchitecture.h"
 
 #include <memory>
@@ -77,12 +78,11 @@ public:
     bool isArchError(const int idx);
     const ConflictResult packageConflictStat(const int index);
     const ConflictResult isConflictSatisfy(const QString &arch, QApt::Package *package);
-    const ConflictResult isInstalledConflict(const QString &packageName, const QString &packageVersion, const QString &packageArch);
-    const ConflictResult isConflictSatisfy(const QString &arch, const QList<QApt::DependencyItem> &conflicts);
     int packageInstallStatus(const int index);
     PackageDependsStatus packageDependsStatus(const int index);
     const QString packageInstalledVersion(const int index);
     const QStringList packageAvailableDepends(const int index);
+    const ConflictResult preparePackageChanges(const int index);
     void packageCandidateChoose(QSet<QString> &choosed_set, const QString &debArch, const QList<QApt::DependencyItem> &dependsList);
     void packageCandidateChoose(QSet<QString> &choosed_set, const QString &debArch, const QApt::DependencyItem &candidateItem);
     const QStringList packageReverseDependsList(const QString &packageName, const QString &sysArch);
@@ -97,6 +97,7 @@ public:
     QSharedPointer<QApt::Backend> const backend() const { return m_backendFuture.result(); }
 
 private:
+    PackageConflictResolver &conflictResolver();
     const PackageDependsStatus checkDependsPackageStatus(QSet<QString> &choosed_set,const QString &architecture, const QList<QApt::DependencyItem> &depends);
     const PackageDependsStatus checkDependsPackageStatus(QSet<QString> &choosed_set,const QString &architecture, const QApt::DependencyItem &candicate);
     const PackageDependsStatus checkDependsPackageStatus(QSet<QString> &choosed_set,const QString &architecture, const QApt::DependencyInfo &dependencyInfo);
@@ -108,6 +109,8 @@ private:
     QList<TurnPackageArchitecture::TurnPackage> m_preparedPackagesTurnStatus;
     QHash<int, int> m_packageInstallStatus;
     QHash<int, PackageDependsStatus> m_packageDependsStatus;
+    QHash<int, QStringList> m_packageRemovals;
+    std::unique_ptr<PackageConflictResolver> m_conflictResolver;
     QSet<QByteArray> m_appendedPackagesMd5;
     QFuture<QSharedPointer<QApt::Backend>> m_backendFuture;
 };
